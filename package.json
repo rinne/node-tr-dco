@@ -1,0 +1,14 @@
+{
+  "name": "tr-dco",
+  "version": "0.1.0",
+  "description": "A small do-what-I-mean wrapper for Docker Compose",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rinne/node-tr-dco.git"
+  },
+  "bin": { "dco": "bin/dco.js" },
+  "files": ["bin/"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" },
+  "dependencies": { "optist": "^3.0.2" }
+}
