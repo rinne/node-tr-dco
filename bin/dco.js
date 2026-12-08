@@ -2,7 +2,12 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const { existsSync } = require('node:fs');
+const path = require('node:path');
 const Optist = require('optist');
+
+const defaultFiles = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
+const overrideFiles = ['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml'];
 
 const usage = `Usage:
   dco restart [-l] (-a | <service-spec>...)
@@ -67,17 +72,40 @@ function selectServices(available, specs, all) {
   return available.filter(name => selected.has(name));
 }
 
+function resolveComposeFiles(environment) {
+  const values = new Map(environment.split(/\r?\n/).filter(Boolean).map(line => {
+    const equals = line.indexOf('=');
+    return [line.slice(0, equals), line.slice(equals + 1)];
+  }));
+  const configured = values.get('COMPOSE_FILE');
+  if (configured) {
+    const separator = values.get('COMPOSE_PATH_SEPARATOR') || (process.platform === 'win32' ? ';' : ':');
+    return configured.split(separator).map(file => path.resolve(file));
+  }
+
+  for (let directory = process.cwd(); ; directory = path.dirname(directory)) {
+    const base = defaultFiles.find(file => existsSync(path.join(directory, file)));
+    if (base) {
+      const override = overrideFiles.find(file => existsSync(path.join(directory, file)));
+      return [base, ...(override ? [override] : [])].map(file => path.join(directory, file));
+    }
+    if (directory === path.dirname(directory)) break;
+  }
+  throw new Error('No Compose file found.');
+}
+
 function compose(args, capture = false) {
   return new Promise((resolve, reject) => {
     const child = spawn('docker', ['compose', ...args], {
       stdio: capture ? ['inherit', 'pipe', 'inherit'] : 'inherit'
     });
     let output = '';
+    const command = args.find(arg => ['config', 'build', 'up', 'logs'].includes(arg)) || args[0];
     if (capture) child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.on('error', reject);
     child.on('close', (code, signal) => {
-      if (signal) reject(new Error(`docker compose ${args[0]} terminated by ${signal}`));
-      else if (code !== 0) reject(new Error(`docker compose ${args[0]} failed (exit ${code})`));
+      if (signal) reject(new Error(`docker compose ${command} terminated by ${signal}`));
+      else if (code !== 0) reject(new Error(`docker compose ${command} failed (exit ${code})`));
       else resolve(output);
     });
   });
@@ -90,23 +118,27 @@ async function main(argv) {
     return;
   }
 
-  // Let Compose resolve its own project, compose files, and service names.
-  const available = (await compose(['config', '--services'], true)).trim().split(/\r?\n/).filter(Boolean);
+  // Compose reports COMPOSE_FILE after loading its .env rules. Pin that same
+  // file selection for every subsequent command, including service lookup.
+  const files = resolveComposeFiles(await compose(['config', '--environment'], true));
+  const fileArgs = files.flatMap(file => ['-f', file]);
+  const available = (await compose([...fileArgs, 'config', '--services'], true)).trim().split(/\r?\n/).filter(Boolean);
   if (!available.length) throw new Error('No Compose services found.');
   const services = selectServices(available, options.specs, options.all);
+  console.log(`Matching services: ${services.join(', ')}`);
 
   if (options.command === 'log') {
     const flags = [];
     if (options.follow) flags.push('--follow');
     if (options.tail !== undefined) flags.push('--tail', options.tail);
-    await compose(['logs', ...flags, ...services]);
+    await compose([...fileArgs, 'logs', ...flags, ...services]);
     return;
   }
 
-  await compose(['build', ...services]);
+  await compose([...fileArgs, 'build', ...services]);
   if (options.command === 'restart') {
-    await compose(['up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services]);
-    if (options.logs) await compose(['logs', '--follow', ...services]);
+    await compose([...fileArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services]);
+    if (options.logs) await compose([...fileArgs, 'logs', '--follow', ...services]);
   }
 }
 

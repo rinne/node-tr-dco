@@ -18,4 +18,6 @@ dco log web --follow --tail=100
 
 Use `-a` to select every service, or give one or more service specs. Selection is mandatory. `*` matches zero or more characters, `?` matches one character, and `\*`, `\?`, and `\\` match those characters literally. Quote patterns so your shell passes them to `dco`. Each spec must match at least one service. Services run in the order reported by Compose, with duplicates removed.
 
-`dco` calls `docker compose config --services` to let Compose discover the compose file and apply its usual environment settings. The Docker executable must be on `PATH`.
+Before acting, `dco` prints `Matching services: ...`. If a spec matches nothing, it exits without running the requested action.
+
+`dco` uses Compose's environment settings to discover the project file(s), including `COMPOSE_FILE`, and passes each one explicitly with `-f` to the subsequent Compose commands. With default discovery it searches the current directory and its parents for a Compose file, including an optional override file. The Docker executable must be on `PATH`.

@@ -3,38 +3,45 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } = require('node:fs');
+const { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync, mkdirSync, realpathSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
 const cli = join(__dirname, '..', 'bin', 'dco.js');
 
-function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n' } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dco-test-'));
+function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, environment = '' } = {}) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dco-test-')));
   const docker = join(dir, 'docker');
   const calls = join(dir, 'calls');
+  const composeFile = join(dir, 'compose.yaml');
+  writeFileSync(composeFile, 'services:\n  web:\n    image: nginx\n');
+  if (override) writeFileSync(join(dir, 'compose.override.yml'), 'services:\n  web:\n    environment:\n      TEST: yes\n');
+  if (nested) mkdirSync(join(dir, 'subdir'));
   writeFileSync(docker, `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.DCO_TEST_CALLS, JSON.stringify(args) + '\\n');
-if (args[1] === 'config') process.stdout.write(process.env.DCO_TEST_SERVICES);
-if (args[1] === 'build' && process.env.DCO_TEST_FAIL_BUILD === '1') process.exit(7);
+if (args.includes('--environment')) process.stdout.write(process.env.DCO_TEST_ENVIRONMENT);
+if (args.includes('--services')) process.stdout.write(process.env.DCO_TEST_SERVICES);
+if (args.includes('build') && process.env.DCO_TEST_FAIL_BUILD === '1') process.exit(7);
 `);
   chmodSync(docker, 0o755);
   try {
     const result = spawnSync(process.execPath, [cli, ...args], {
       encoding: 'utf8',
+      cwd: nested ? join(dir, 'subdir') : dir,
       env: {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         DCO_TEST_CALLS: calls,
         DCO_TEST_SERVICES: services,
+        DCO_TEST_ENVIRONMENT: environment,
         DCO_TEST_FAIL_BUILD: failBuild ? '1' : '0'
       }
     });
     let seen = [];
     try { seen = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse); } catch {}
-    return { ...result, calls: seen };
+    return { ...result, calls: seen, composeFile };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -43,30 +50,34 @@ if (args[1] === 'build' && process.env.DCO_TEST_FAIL_BUILD === '1') process.exit
 test('restart builds before starting, then follows logs', () => {
   const result = run(['restart', 'service?', '-l']);
   assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'Matching services: service1, service2, service*\n');
+  const file = ['compose', '-f', result.composeFile];
   assert.deepEqual(result.calls, [
-    ['compose', 'config', '--services'],
-    ['compose', 'build', 'service1', 'service2', 'service*'],
-    ['compose', 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'service1', 'service2', 'service*'],
-    ['compose', 'logs', '--follow', 'service1', 'service2', 'service*']
+    ['compose', 'config', '--environment'],
+    [...file, 'config', '--services'],
+    [...file, 'build', 'service1', 'service2', 'service*'],
+    [...file, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'service1', 'service2', 'service*'],
+    [...file, 'logs', '--follow', 'service1', 'service2', 'service*']
   ]);
 });
 
 test('a failed build does not touch running services', () => {
   const result = run(['restart', '-a'], { failBuild: true });
   assert.equal(result.status, 1);
-  assert.deepEqual(result.calls.map(call => call[1]), ['config', 'build']);
+  assert.deepEqual(result.calls.map(call => call.find(arg => ['config', 'build', 'up'].includes(arg))), ['config', 'config', 'build']);
+  assert.match(result.stdout, /^Matching services: /);
 });
 
 test('escaped wildcards match literal names', () => {
   const result = run(['build', 'service\\*']);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls[1], ['compose', 'build', 'service*']);
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'build', 'service*']);
 });
 
 test('logs accepts options after specs', () => {
   const result = run(['log', 'web', '--tail=10', '-f']);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls[1], ['compose', 'logs', '--follow', '--tail', '10', 'web']);
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--follow', '--tail', '10', 'web']);
 });
 
 test('requires explicit selection and rejects unmatched specs', () => {
@@ -76,5 +87,24 @@ test('requires explicit selection and rejects unmatched specs', () => {
   assert.deepEqual(missing.calls, []);
   const unmatched = run(['build', 'nope']);
   assert.equal(unmatched.status, 1);
-  assert.deepEqual(unmatched.calls.map(call => call[1]), ['config']);
+  assert.equal(unmatched.stdout, '');
+  assert.deepEqual(unmatched.calls.map(call => call.find(arg => arg === 'config')), ['config', 'config']);
+  const empty = run(['log', '']);
+  assert.equal(empty.status, 1);
+  assert.equal(empty.stdout, '');
+  assert.deepEqual(empty.calls.map(call => call.find(arg => arg === 'config')), ['config', 'config']);
+});
+
+test('finds a parent Compose file and its override', () => {
+  const result = run(['log', '-a'], { nested: true, override: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'Matching services: service1, service2, service*, web\n');
+  assert.deepEqual(result.calls[1], ['compose', '-f', result.composeFile, '-f', join(require('node:path').dirname(result.composeFile), 'compose.override.yml'), 'config', '--services']);
+});
+
+test('pins every file selected by COMPOSE_FILE', () => {
+  const result = run(['build', 'web'], { environment: 'COMPOSE_FILE=base.yaml:extra.yaml\n' });
+  assert.equal(result.status, 0, result.stderr);
+  const dir = require('node:path').dirname(result.composeFile);
+  assert.deepEqual(result.calls[2], ['compose', '-f', join(dir, 'base.yaml'), '-f', join(dir, 'extra.yaml'), 'build', 'web']);
 });
