@@ -144,3 +144,61 @@ test('interactive asks separately before build and up', () => {
   assert.match(result.stdout, /build web\nProceed\? \[Y\/n\] /);
   assert.match(result.stdout, /force-recreate web\nProceed\? \[Y\/n\] /);
 });
+
+test('stop and ps require explicit service selection', () => {
+  for (const command of ['stop', 'ps']) {
+    const missing = run([command]);
+    assert.equal(missing.status, 1);
+    assert.deepEqual(missing.calls, []);
+  }
+
+  const stopped = run(['stop', 'service?']);
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.equal(stopped.stdout, 'Matching services: service1, service2, service*\n');
+  assert.deepEqual(stopped.calls[2], ['compose', '-f', stopped.composeFile, 'stop', 'service1', 'service2', 'service*']);
+
+  const listed = run(['ps', '-a']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(listed.calls[2], ['compose', '-f', listed.composeFile, 'ps', 'service1', 'service2', 'service*', 'web']);
+});
+
+test('down accepts no service selector and runs without service names', () => {
+  const down = run(['down', '-v']);
+  assert.equal(down.status, 0, down.stderr);
+  assert.deepEqual(down.calls, [
+    ['compose', 'config', '--environment'],
+    ['compose', '-f', down.composeFile, 'down']
+  ]);
+  assert.equal(down.stdout, `$ docker compose -f ${down.composeFile} down\n`);
+
+  for (const args of [['down', 'web'], ['down', '-a']]) {
+    const invalid = run(args);
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(invalid.calls, []);
+  }
+});
+
+test('start is an alias for the build-first restart', () => {
+  const started = run(['start', 'web', '-l']);
+  assert.equal(started.status, 0, started.stderr);
+  assert.deepEqual(started.calls.slice(2), [
+    ['compose', '-f', started.composeFile, 'build', 'web'],
+    ['compose', '-f', started.composeFile, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'web'],
+    ['compose', '-f', started.composeFile, 'logs', '--follow', 'web']
+  ]);
+});
+
+test('profiles are forwarded to discovery and action commands', () => {
+  const result = run(['ps', 'web', '--profile=alpha', '-p', 'beta']);
+  assert.equal(result.status, 0, result.stderr);
+  const profiles = ['--profile', 'alpha', '--profile', 'beta'];
+  assert.deepEqual(result.calls, [
+    ['compose', ...profiles, 'config', '--environment'],
+    ['compose', ...profiles, '-f', result.composeFile, 'config', '--services'],
+    ['compose', ...profiles, '-f', result.composeFile, 'ps', 'web']
+  ]);
+
+  const down = run(['down', '-p', 'alpha']);
+  assert.equal(down.status, 0, down.stderr);
+  assert.deepEqual(down.calls[1], ['compose', '--profile', 'alpha', '-f', down.composeFile, 'down']);
+});

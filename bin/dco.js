@@ -11,38 +11,49 @@ const defaultFiles = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'dock
 const overrideFiles = ['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml'];
 
 const usage = `Usage:
-  dco restart [-l] [-v] [-i] (-a | <service-spec>...)
-  dco build [-v] [-i] (-a | <service-spec>...)
-  dco log [-v] [-i] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
+  dco restart|start [-l] [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
+  dco build|stop|ps [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
+  dco log [-v] [-i] [-p <profile>...] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
+  dco down [-v] [-i] [-p <profile>...]
 
 Service specs match Compose service names. * matches any number of characters,
 ? matches one character, and \\ escapes *, ? or \\.
 Builds must all succeed before restart starts or recreates any service.
--v prints each action command; -i prints it and asks before running it.`;
+-v prints each action command; -i prints it and asks before running it.
+-p/--profile may be repeated to enable multiple Compose profiles.`;
 
 function parseArgs(argv) {
   const [command, ...args] = argv;
   if (command === undefined || command === '-h' || command === '--help') return { help: true };
-  if (!['restart', 'build', 'log'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (!['restart', 'start', 'build', 'log', 'stop', 'ps', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
 
-  const parser = new Optist().simple('a', 'all').simple('h', 'help')
-    .simple('v', 'verbose').simple('i', 'interactive');
-  if (command === 'restart') parser.simple('l', 'logs');
-  if (command === 'log') parser.simple('f', 'follow').string('t', 'tail');
+  const actionCommand = command === 'start' ? 'restart' : command;
+
+  const parser = new Optist().simple('h', 'help').simple('v', 'verbose')
+    .simple('i', 'interactive').multi('p', 'profile');
+  if (actionCommand !== 'down') parser.simple('a', 'all');
+  if (actionCommand === 'restart') parser.simple('l', 'logs');
+  if (actionCommand === 'log') parser.simple('f', 'follow').string('t', 'tail');
   parser.parsePosix(args);
   if (parser.value('h')) return { help: true };
 
   const specs = parser.rest();
-  const all = parser.value('a');
-  if (all && specs.length) throw new Error('Use either -a or service specs, not both.');
-  if (!all && !specs.length) throw new Error('Specify -a or at least one service spec.');
+  const all = actionCommand !== 'down' && parser.value('a');
+  const profiles = parser.value('p');
+  if (profiles.some(profile => !profile)) throw new Error('Profile name cannot be empty.');
+  if (actionCommand === 'down') {
+    if (specs.length) throw new Error('down does not accept service specs.');
+  } else {
+    if (all && specs.length) throw new Error('Use either -a or service specs, not both.');
+    if (!all && !specs.length) throw new Error('Specify -a or at least one service spec.');
+  }
   return {
-    command, all, specs,
+    command: actionCommand, all, specs, profiles,
     verbose: parser.value('v'),
     interactive: parser.value('i'),
-    logs: command === 'restart' && parser.value('l'),
-    follow: command === 'log' && parser.value('f'),
-    tail: command === 'log' ? parser.value('t') : undefined
+    logs: actionCommand === 'restart' && parser.value('l'),
+    follow: actionCommand === 'log' && parser.value('f'),
+    tail: actionCommand === 'log' ? parser.value('t') : undefined
   };
 }
 
@@ -105,7 +116,7 @@ function compose(args, capture = false) {
       stdio: capture ? ['inherit', 'pipe', 'inherit'] : 'inherit'
     });
     let output = '';
-    const command = args.find(arg => ['config', 'build', 'up', 'logs'].includes(arg)) || args[0];
+    const command = args.find(arg => ['config', 'build', 'up', 'logs', 'stop', 'ps', 'down'].includes(arg)) || args[0];
     if (capture) child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.on('error', reject);
     child.on('close', (code, signal) => {
@@ -193,9 +204,16 @@ async function main(argv) {
 
   // Compose reports COMPOSE_FILE after loading its .env rules. Pin that same
   // file selection for every subsequent command, including service lookup.
-  const files = resolveComposeFiles(await compose(['config', '--environment'], true));
+  const profileArgs = options.profiles.flatMap(profile => ['--profile', profile]);
+  const files = resolveComposeFiles(await compose([...profileArgs, 'config', '--environment'], true));
   const fileArgs = files.flatMap(file => ['-f', file]);
-  const available = (await compose([...fileArgs, 'config', '--services'], true)).trim().split(/\r?\n/).filter(Boolean);
+  const globalArgs = [...profileArgs, ...fileArgs];
+  if (options.command === 'down') {
+    await action([...globalArgs, 'down'], options);
+    return;
+  }
+
+  const available = (await compose([...globalArgs, 'config', '--services'], true)).trim().split(/\r?\n/).filter(Boolean);
   if (!available.length) throw new Error('No Compose services found.');
   const services = selectServices(available, options.specs, options.all);
   console.log(`Matching services: ${services.join(', ')}`);
@@ -204,14 +222,19 @@ async function main(argv) {
     const flags = [];
     if (options.follow) flags.push('--follow');
     if (options.tail !== undefined) flags.push('--tail', options.tail);
-    await action([...fileArgs, 'logs', ...flags, ...services], options);
+    await action([...globalArgs, 'logs', ...flags, ...services], options);
     return;
   }
 
-  await action([...fileArgs, 'build', ...services], options);
+  if (options.command === 'stop' || options.command === 'ps') {
+    await action([...globalArgs, options.command, ...services], options);
+    return;
+  }
+
+  await action([...globalArgs, 'build', ...services], options);
   if (options.command === 'restart') {
-    await action([...fileArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services], options);
-    if (options.logs) await action([...fileArgs, 'logs', '--follow', ...services], options);
+    await action([...globalArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services], options);
+    if (options.logs) await action([...globalArgs, 'logs', '--follow', ...services], options);
   }
 }
 

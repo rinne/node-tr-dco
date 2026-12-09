@@ -1,6 +1,6 @@
 {
   "name": "tr-dco",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A small do-what-I-mean wrapper for Docker Compose",
   "repository": {
     "type": "git",
