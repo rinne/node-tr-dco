@@ -9,7 +9,7 @@ const { join } = require('node:path');
 
 const cli = join(__dirname, '..', 'bin', 'dco.js');
 
-function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, environment = '' } = {}) {
+function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, environment = '', input } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dco-test-')));
   const docker = join(dir, 'docker');
   const calls = join(dir, 'calls');
@@ -29,6 +29,7 @@ if (args.includes('build') && process.env.DCO_TEST_FAIL_BUILD === '1') process.e
   try {
     const result = spawnSync(process.execPath, [cli, ...args], {
       encoding: 'utf8',
+      input,
       cwd: nested ? join(dir, 'subdir') : dir,
       env: {
         ...process.env,
@@ -107,4 +108,39 @@ test('pins every file selected by COMPOSE_FILE', () => {
   assert.equal(result.status, 0, result.stderr);
   const dir = require('node:path').dirname(result.composeFile);
   assert.deepEqual(result.calls[2], ['compose', '-f', join(dir, 'base.yaml'), '-f', join(dir, 'extra.yaml'), 'build', 'web']);
+});
+
+test('verbose prints each action command after the service list', () => {
+  const result = run(['restart', 'web', '--verbose', '-l']);
+  assert.equal(result.status, 0, result.stderr);
+  const file = result.composeFile;
+  assert.equal(result.stdout, [
+    'Matching services: web',
+    `$ docker compose -f ${file} build web`,
+    `$ docker compose -f ${file} up -d --no-build --no-deps --force-recreate web`,
+    `$ docker compose -f ${file} logs --follow web`,
+    ''
+  ].join('\n'));
+});
+
+test('interactive accepts Enter and declines no or Ctrl-C', () => {
+  const yes = run(['build', 'web', '-i'], { input: '\n' });
+  assert.equal(yes.status, 0, yes.stderr);
+  assert.equal(yes.calls.at(-1)[3], 'build');
+  assert.match(yes.stdout, /^Matching services: web\n\$ docker compose .* build web\nProceed\? \[Y\/n\] /);
+
+  for (const input of ['n\n', '\x03\n']) {
+    const no = run(['build', 'web', '--interactive'], { input });
+    assert.equal(no.status, 1);
+    assert.match(no.stderr, /Aborted/);
+    assert.equal(no.calls.length, 2);
+  }
+});
+
+test('interactive asks separately before build and up', () => {
+  const result = run(['restart', 'web', '-i'], { input: '\nno\n' });
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.calls.map(call => call.find(arg => ['config', 'build', 'up'].includes(arg))), ['config', 'config', 'build']);
+  assert.match(result.stdout, /build web\nProceed\? \[Y\/n\] /);
+  assert.match(result.stdout, /force-recreate web\nProceed\? \[Y\/n\] /);
 });

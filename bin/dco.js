@@ -4,26 +4,29 @@
 const { spawn } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
+const readline = require('node:readline');
 const Optist = require('optist');
 
 const defaultFiles = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
 const overrideFiles = ['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml'];
 
 const usage = `Usage:
-  dco restart [-l] (-a | <service-spec>...)
-  dco build (-a | <service-spec>...)
-  dco log (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
+  dco restart [-l] [-v] [-i] (-a | <service-spec>...)
+  dco build [-v] [-i] (-a | <service-spec>...)
+  dco log [-v] [-i] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
 
 Service specs match Compose service names. * matches any number of characters,
 ? matches one character, and \\ escapes *, ? or \\.
-Builds must all succeed before restart starts or recreates any service.`;
+Builds must all succeed before restart starts or recreates any service.
+-v prints each action command; -i prints it and asks before running it.`;
 
 function parseArgs(argv) {
   const [command, ...args] = argv;
   if (command === undefined || command === '-h' || command === '--help') return { help: true };
   if (!['restart', 'build', 'log'].includes(command)) throw new Error(`Unknown command: ${command}`);
 
-  const parser = new Optist().simple('a', 'all').simple('h', 'help');
+  const parser = new Optist().simple('a', 'all').simple('h', 'help')
+    .simple('v', 'verbose').simple('i', 'interactive');
   if (command === 'restart') parser.simple('l', 'logs');
   if (command === 'log') parser.simple('f', 'follow').string('t', 'tail');
   parser.parsePosix(args);
@@ -35,6 +38,8 @@ function parseArgs(argv) {
   if (!all && !specs.length) throw new Error('Specify -a or at least one service spec.');
   return {
     command, all, specs,
+    verbose: parser.value('v'),
+    interactive: parser.value('i'),
     logs: command === 'restart' && parser.value('l'),
     follow: command === 'log' && parser.value('f'),
     tail: command === 'log' ? parser.value('t') : undefined
@@ -111,6 +116,74 @@ function compose(args, capture = false) {
   });
 }
 
+function displayCommand(args) {
+  return ['docker', 'compose', ...args].map(arg =>
+    /^[a-zA-Z0-9_./:=+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`
+  ).join(' ');
+}
+
+let lineIterator;
+async function confirmCommand() {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    if (!lineIterator) {
+      lineIterator = readline.createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+    }
+    while (true) {
+      process.stdout.write('Proceed? [Y/n] ');
+      const { value, done } = await lineIterator.next();
+      if (done || value.includes('\x03')) {
+        console.log('No');
+        return false;
+      }
+      const answer = value.trim().toLowerCase();
+      if (answer === '' || answer === 'y' || answer === 'yes') {
+        console.log('Yes');
+        return true;
+      }
+      if (answer === 'n' || answer === 'no') {
+        console.log('No');
+        return false;
+      }
+      console.log('Choose yes or no.');
+    }
+  }
+
+  return new Promise(resolve => {
+    let yes = true;
+    const wasRaw = Boolean(process.stdin.isRaw);
+    readline.emitKeypressEvents(process.stdin);
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+    const render = () => {
+      process.stdout.write(`\r\x1b[2KProceed? ${yes ? '[Yes]  No' : 'Yes  [No]'} (arrow keys, Enter)`);
+    };
+    const finish = choice => {
+      process.stdin.removeListener('keypress', onKeypress);
+      process.stdin.setRawMode(wasRaw);
+      process.stdin.pause();
+      process.stdout.write(`\r\x1b[2KProceed? ${choice ? 'Yes' : 'No'}\n`);
+      resolve(choice);
+    };
+    const onKeypress = (character, key) => {
+      if (key?.ctrl && key.name === 'c') finish(false);
+      else if (['up', 'down', 'left', 'right'].includes(key?.name)) {
+        yes = !yes;
+        render();
+      } else if (key?.name === 'return' || key?.name === 'enter') finish(yes);
+      else if (character?.toLowerCase() === 'y') finish(true);
+      else if (character?.toLowerCase() === 'n') finish(false);
+    };
+    process.stdin.on('keypress', onKeypress);
+    render();
+  });
+}
+
+async function action(args, options) {
+  if (options.verbose || options.interactive) console.log(`$ ${displayCommand(args)}`);
+  if (options.interactive && !(await confirmCommand())) throw new Error('Aborted.');
+  await compose(args);
+}
+
 async function main(argv) {
   const options = parseArgs(argv);
   if (options.help) {
@@ -131,14 +204,14 @@ async function main(argv) {
     const flags = [];
     if (options.follow) flags.push('--follow');
     if (options.tail !== undefined) flags.push('--tail', options.tail);
-    await compose([...fileArgs, 'logs', ...flags, ...services]);
+    await action([...fileArgs, 'logs', ...flags, ...services], options);
     return;
   }
 
-  await compose([...fileArgs, 'build', ...services]);
+  await action([...fileArgs, 'build', ...services], options);
   if (options.command === 'restart') {
-    await compose([...fileArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services]);
-    if (options.logs) await compose([...fileArgs, 'logs', '--follow', ...services]);
+    await action([...fileArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services], options);
+    if (options.logs) await action([...fileArgs, 'logs', '--follow', ...services], options);
   }
 }
 

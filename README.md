@@ -12,6 +12,8 @@ dco restart 'service\*'
 dco restart -l web
 dco build -a
 dco log web --follow --tail=100
+dco build -v 'web*'
+dco restart -i -a
 ```
 
 `restart` builds all selected services in one Compose build command. Only when that succeeds does it run `docker compose up -d --no-build --no-deps --force-recreate` for them. This starts stopped services and recreates running services. `-l` follows their logs afterward. `build` only builds. `log` runs Compose logs.
@@ -19,5 +21,7 @@ dco log web --follow --tail=100
 Use `-a` to select every service, or give one or more service specs. Selection is mandatory. `*` matches zero or more characters, `?` matches one character, and `\*`, `\?`, and `\\` match those characters literally. Quote patterns so your shell passes them to `dco`. Each spec must match at least one service. Services run in the order reported by Compose, with duplicates removed.
 
 Before acting, `dco` prints `Matching services: ...`. If a spec matches nothing, it exits without running the requested action.
+
+Use `-v` or `--verbose` to print each Compose action command before it runs. Use `-i` or `--interactive` to show the command and confirm it before running. In a terminal, choose Yes or No with the arrow keys and press Enter; Yes is selected by default. You can also press `y` or `n` directly. Choosing No or pressing Ctrl-C aborts. Each step of `restart` asks separately, so a declined `up` leaves a completed build in place. With piped input, an empty line accepts the default Yes.
 
 `dco` uses Compose's environment settings to discover the project file(s), including `COMPOSE_FILE`, and passes each one explicitly with `-f` to the subsequent Compose commands. With default discovery it searches the current directory and its parents for a Compose file, including an optional override file. The Docker executable must be on `PATH`.
