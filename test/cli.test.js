@@ -202,3 +202,41 @@ test('profiles are forwarded to discovery and action commands', () => {
   assert.equal(down.status, 0, down.stderr);
   assert.deepEqual(down.calls[1], ['compose', '--profile', 'alpha', '-f', down.composeFile, 'down']);
 });
+
+test('logs is an alias of log', () => {
+  const result = run(['logs', 'web', '--follow', '--tail=5']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'Matching services: web\n');
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--follow', '--tail', '5', 'web']);
+});
+
+test('exec passes the command and its flags to exactly one service', () => {
+  const result = run(['exec', '-v', 'web*', 'sh', '-c', 'echo hello']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'exec', 'web', 'sh', '-c', 'echo hello']);
+  assert.match(result.stdout, /^Matching services: web\n\$ docker compose .* exec web sh -c 'echo hello'\n$/);
+
+  const withSeparator = run(['exec', 'web', '--', 'sh', '-c', 'true']);
+  assert.equal(withSeparator.status, 0, withSeparator.stderr);
+  assert.deepEqual(withSeparator.calls[2], ['compose', '-f', withSeparator.composeFile, 'exec', 'web', 'sh', '-c', 'true']);
+
+  const oneWithAll = run(['exec', '-a', 'sh'], { services: 'web\n' });
+  assert.equal(oneWithAll.status, 0, oneWithAll.stderr);
+  assert.deepEqual(oneWithAll.calls[2], ['compose', '-f', oneWithAll.composeFile, 'exec', 'web', 'sh']);
+});
+
+test('exec rejects missing commands and selectors matching multiple services', () => {
+  for (const args of [['exec'], ['exec', 'web'], ['exec', '-a']]) {
+    const invalid = run(args);
+    assert.equal(invalid.status, 1);
+    assert.deepEqual(invalid.calls, []);
+  }
+
+  for (const selector of ['service*', '-a']) {
+    const ambiguous = run(['exec', selector, 'sh']);
+    assert.equal(ambiguous.status, 1);
+    assert.match(ambiguous.stderr, /exactly one matching service/);
+    assert.equal(ambiguous.stdout, '');
+    assert.deepEqual(ambiguous.calls.map(call => call.find(arg => arg === 'config')), ['config', 'config']);
+  }
+});

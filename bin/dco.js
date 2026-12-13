@@ -13,42 +13,55 @@ const overrideFiles = ['compose.override.yml', 'compose.override.yaml', 'docker-
 const usage = `Usage:
   dco restart|start [-l] [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
   dco build|stop|ps [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
-  dco log [-v] [-i] [-p <profile>...] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
+  dco log|logs [-v] [-i] [-p <profile>...] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
+  dco exec [-v] [-i] [-p <profile>...] (-a | <service-spec>) <command> [args...]
   dco down [-v] [-i] [-p <profile>...]
 
 Service specs match Compose service names. * matches any number of characters,
 ? matches one character, and \\ escapes *, ? or \\.
 Builds must all succeed before restart starts or recreates any service.
 -v prints each action command; -i prints it and asks before running it.
--p/--profile may be repeated to enable multiple Compose profiles.`;
+-p/--profile may be repeated to enable multiple Compose profiles.
+For exec, put dco options before the selector; command arguments pass through unchanged.`;
 
 function parseArgs(argv) {
   const [command, ...args] = argv;
   if (command === undefined || command === '-h' || command === '--help') return { help: true };
-  if (!['restart', 'start', 'build', 'log', 'stop', 'ps', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (!['restart', 'start', 'build', 'log', 'logs', 'exec', 'stop', 'ps', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
 
-  const actionCommand = command === 'start' ? 'restart' : command;
+  const actionCommand = command === 'start' ? 'restart' : command === 'logs' ? 'log' : command;
 
   const parser = new Optist().simple('h', 'help').simple('v', 'verbose')
     .simple('i', 'interactive').multi('p', 'profile');
   if (actionCommand !== 'down') parser.simple('a', 'all');
   if (actionCommand === 'restart') parser.simple('l', 'logs');
   if (actionCommand === 'log') parser.simple('f', 'follow').string('t', 'tail');
-  parser.parsePosix(args);
+  // For exec, stop parsing at the service selector so container flags such as
+  // `sh -c` remain arguments to the container command.
+  if (actionCommand === 'exec') parser.parse(args);
+  else parser.parsePosix(args);
   if (parser.value('h')) return { help: true };
 
-  const specs = parser.rest();
+  const rest = parser.rest();
   const all = actionCommand !== 'down' && parser.value('a');
   const profiles = parser.value('p');
   if (profiles.some(profile => !profile)) throw new Error('Profile name cannot be empty.');
+  let specs = rest;
+  let execArgs = [];
   if (actionCommand === 'down') {
     if (specs.length) throw new Error('down does not accept service specs.');
+  } else if (actionCommand === 'exec') {
+    specs = all ? [] : rest.slice(0, 1);
+    execArgs = all ? rest : rest.slice(1);
+    if (execArgs[0] === '--') execArgs = execArgs.slice(1);
+    if (!all && !specs.length) throw new Error('Specify -a or one service spec.');
+    if (!execArgs.length || !execArgs[0]) throw new Error('exec requires a command.');
   } else {
     if (all && specs.length) throw new Error('Use either -a or service specs, not both.');
     if (!all && !specs.length) throw new Error('Specify -a or at least one service spec.');
   }
   return {
-    command: actionCommand, all, specs, profiles,
+    command: actionCommand, all, specs, profiles, execArgs,
     verbose: parser.value('v'),
     interactive: parser.value('i'),
     logs: actionCommand === 'restart' && parser.value('l'),
@@ -116,7 +129,7 @@ function compose(args, capture = false) {
       stdio: capture ? ['inherit', 'pipe', 'inherit'] : 'inherit'
     });
     let output = '';
-    const command = args.find(arg => ['config', 'build', 'up', 'logs', 'stop', 'ps', 'down'].includes(arg)) || args[0];
+    const command = args.find(arg => ['config', 'build', 'up', 'logs', 'exec', 'stop', 'ps', 'down'].includes(arg)) || args[0];
     if (capture) child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.on('error', reject);
     child.on('close', (code, signal) => {
@@ -216,7 +229,15 @@ async function main(argv) {
   const available = (await compose([...globalArgs, 'config', '--services'], true)).trim().split(/\r?\n/).filter(Boolean);
   if (!available.length) throw new Error('No Compose services found.');
   const services = selectServices(available, options.specs, options.all);
+  if (options.command === 'exec' && services.length !== 1) {
+    throw new Error(`exec requires exactly one matching service; found ${services.length}: ${services.join(', ')}`);
+  }
   console.log(`Matching services: ${services.join(', ')}`);
+
+  if (options.command === 'exec') {
+    await action([...globalArgs, 'exec', services[0], ...options.execArgs], options);
+    return;
+  }
 
   if (options.command === 'log') {
     const flags = [];
