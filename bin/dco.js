@@ -11,6 +11,7 @@ const defaultFiles = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'dock
 const overrideFiles = ['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml'];
 
 const usage = `Usage:
+  dco [-c <compose-file>] <command> ...
   dco restart|start [-l] [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
   dco build|stop|ps [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
   dco log|logs [-v] [-i] [-p <profile>...] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
@@ -21,18 +22,22 @@ Service specs match Compose service names. * matches any number of characters,
 ? matches one character, and \\ escapes *, ? or \\.
 Builds must all succeed before restart starts or recreates any service.
 -v prints each action command; -i prints it and asks before running it.
+-c/--config selects one Compose file instead of the default discovery.
 -p/--profile may be repeated to enable multiple Compose profiles.
 For exec, put dco options before the selector; command arguments pass through unchanged.`;
 
 function parseArgs(argv) {
-  const [command, ...args] = argv;
-  if (command === undefined || command === '-h' || command === '--help') return { help: true };
+  const globalParser = new Optist().simple('h', 'help').string('c', 'config');
+  globalParser.parse([...argv]);
+  if (globalParser.value('h')) return { help: true };
+  const [command, ...args] = globalParser.rest();
+  if (command === undefined) return { help: true };
   if (!['restart', 'start', 'build', 'log', 'logs', 'exec', 'stop', 'ps', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
 
   const actionCommand = command === 'start' ? 'restart' : command === 'logs' ? 'log' : command;
 
   const parser = new Optist().simple('h', 'help').simple('v', 'verbose')
-    .simple('i', 'interactive').multi('p', 'profile');
+    .simple('i', 'interactive').multi('p', 'profile').string('c', 'config');
   if (actionCommand !== 'down') parser.simple('a', 'all');
   if (actionCommand === 'restart') parser.simple('l', 'logs');
   if (actionCommand === 'log') parser.simple('f', 'follow').string('t', 'tail');
@@ -42,6 +47,13 @@ function parseArgs(argv) {
   else parser.parsePosix(args);
   if (parser.value('h')) return { help: true };
 
+  const globalConfig = globalParser.value('c');
+  const commandConfig = parser.value('c');
+  if (globalConfig !== undefined && commandConfig !== undefined) {
+    throw new Error('Specify -c/--config only once.');
+  }
+  const config = commandConfig ?? globalConfig;
+  if (config === '') throw new Error('Compose config filename cannot be empty.');
   const rest = parser.rest();
   const all = actionCommand !== 'down' && parser.value('a');
   const profiles = parser.value('p');
@@ -61,7 +73,7 @@ function parseArgs(argv) {
     if (!all && !specs.length) throw new Error('Specify -a or at least one service spec.');
   }
   return {
-    command: actionCommand, all, specs, profiles, execArgs,
+    command: actionCommand, all, specs, profiles, execArgs, config,
     verbose: parser.value('v'),
     interactive: parser.value('i'),
     logs: actionCommand === 'restart' && parser.value('l'),
@@ -218,7 +230,9 @@ async function main(argv) {
   // Compose reports COMPOSE_FILE after loading its .env rules. Pin that same
   // file selection for every subsequent command, including service lookup.
   const profileArgs = options.profiles.flatMap(profile => ['--profile', profile]);
-  const files = resolveComposeFiles(await compose([...profileArgs, 'config', '--environment'], true));
+  const files = options.config === undefined
+    ? resolveComposeFiles(await compose([...profileArgs, 'config', '--environment'], true))
+    : [path.resolve(options.config)];
   const fileArgs = files.flatMap(file => ['-f', file]);
   const globalArgs = [...profileArgs, ...fileArgs];
   if (options.command === 'down') {

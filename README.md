@@ -16,6 +16,8 @@ dco stop 'web*'
 dco ps -a
 dco down
 dco restart -p debug -a
+dco -c compose.prod.yaml restart -a
+dco logs web --config=compose.prod.yaml
 dco log web --follow --tail=100
 dco logs 'web*' -f
 dco exec web sh
@@ -37,3 +39,5 @@ Before acting, `dco` prints `Matching services: ...`. If a spec matches nothing,
 Use `-v` or `--verbose` to print each Compose action command before it runs. Use `-i` or `--interactive` to show the command and confirm it before running. In a terminal, choose Yes or No with the arrow keys and press Enter; Yes is selected by default. You can also press `y` or `n` directly. Choosing No or pressing Ctrl-C aborts. Each step of `restart` asks separately, so a declined `up` leaves a completed build in place. With piped input, an empty line accepts the default Yes.
 
 `dco` uses Compose's environment settings to discover the project file(s), including `COMPOSE_FILE`, and passes each one explicitly with `-f` to the subsequent Compose commands. With default discovery it searches the current directory and its parents for a Compose file, including an optional override file. The Docker executable must be on `PATH`.
+
+Use `-c <file>` or `--config=<file>` to select one Compose file explicitly instead. It takes precedence over default discovery and `COMPOSE_FILE`; no override file is added automatically. The path is relative to the current directory unless absolute. The option may appear before the `dco` command or among its options. For `exec`, place it before the service selector so `-c` in a container command such as `sh -c` passes through unchanged.

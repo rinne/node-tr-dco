@@ -9,12 +9,14 @@ const { join } = require('node:path');
 
 const cli = join(__dirname, '..', 'bin', 'dco.js');
 
-function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, environment = '', input } = {}) {
+function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, noDefault = false, environment = '', input } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dco-test-')));
   const docker = join(dir, 'docker');
   const calls = join(dir, 'calls');
   const composeFile = join(dir, 'compose.yaml');
-  writeFileSync(composeFile, 'services:\n  web:\n    image: nginx\n');
+  const alternateFile = join(dir, 'alternate.yaml');
+  if (!noDefault) writeFileSync(composeFile, 'services:\n  web:\n    image: nginx\n');
+  writeFileSync(alternateFile, 'services:\n  web:\n    image: alpine\n');
   if (override) writeFileSync(join(dir, 'compose.override.yml'), 'services:\n  web:\n    environment:\n      TEST: yes\n');
   if (nested) mkdirSync(join(dir, 'subdir'));
   writeFileSync(docker, `#!/usr/bin/env node
@@ -42,7 +44,7 @@ if (args.includes('build') && process.env.DCO_TEST_FAIL_BUILD === '1') process.e
     });
     let seen = [];
     try { seen = readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse); } catch {}
-    return { ...result, calls: seen, composeFile };
+    return { ...result, calls: seen, composeFile, alternateFile };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -239,5 +241,40 @@ test('exec rejects missing commands and selectors matching multiple services', (
     assert.match(ambiguous.stderr, /exactly one matching service/);
     assert.equal(ambiguous.stdout, '');
     assert.deepEqual(ambiguous.calls.map(call => call.find(arg => arg === 'config')), ['config', 'config']);
+  }
+});
+
+test('main-level -c selects a file without default discovery', () => {
+  const result = run(['-c', 'alternate.yaml', 'build', 'web'], { noDefault: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'Matching services: web\n');
+  assert.deepEqual(result.calls, [
+    ['compose', '-f', result.alternateFile, 'config', '--services'],
+    ['compose', '-f', result.alternateFile, 'build', 'web']
+  ]);
+});
+
+test('--config works after the command and with down and exec', () => {
+  const logs = run(['logs', 'web', '--config=alternate.yaml'], { noDefault: true });
+  assert.equal(logs.status, 0, logs.stderr);
+  assert.deepEqual(logs.calls[1], ['compose', '-f', logs.alternateFile, 'logs', '--timestamps', 'web']);
+
+  const down = run(['--config', 'alternate.yaml', 'down', '-v'], { noDefault: true });
+  assert.equal(down.status, 0, down.stderr);
+  assert.deepEqual(down.calls, [['compose', '-f', down.alternateFile, 'down']]);
+
+  const exec = run(['exec', '-c', 'alternate.yaml', 'web', 'sh', '-c', 'echo ok'], { noDefault: true });
+  assert.equal(exec.status, 0, exec.stderr);
+  assert.deepEqual(exec.calls[1], ['compose', '-f', exec.alternateFile, 'exec', 'web', 'sh', '-c', 'echo ok']);
+});
+
+test('config must be a single nonempty filename', () => {
+  for (const args of [
+    ['-c', 'one.yaml', 'build', '-c', 'two.yaml', 'web'],
+    ['build', '--config=', 'web']
+  ]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.calls, []);
   }
 });
