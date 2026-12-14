@@ -240,7 +240,7 @@ async function main(argv) {
   }
 
   if (options.command === 'log') {
-    const flags = [];
+    const flags = ['--timestamps'];
     if (options.follow) flags.push('--follow');
     if (options.tail !== undefined) flags.push('--tail', options.tail);
     await action([...globalArgs, 'logs', ...flags, ...services], options);
@@ -255,7 +255,7 @@ async function main(argv) {
   await action([...globalArgs, 'build', ...services], options);
   if (options.command === 'restart') {
     await action([...globalArgs, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', ...services], options);
-    if (options.logs) await action([...globalArgs, 'logs', '--follow', ...services], options);
+    if (options.logs) await action([...globalArgs, 'logs', '--timestamps', '--follow', ...services], options);
   }
 }
 

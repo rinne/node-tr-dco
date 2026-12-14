@@ -58,7 +58,7 @@ test('restart builds before starting, then follows logs', () => {
     [...file, 'config', '--services'],
     [...file, 'build', 'service1', 'service2', 'service*'],
     [...file, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'service1', 'service2', 'service*'],
-    [...file, 'logs', '--follow', 'service1', 'service2', 'service*']
+    [...file, 'logs', '--timestamps', '--follow', 'service1', 'service2', 'service*']
   ]);
 });
 
@@ -78,7 +78,7 @@ test('escaped wildcards match literal names', () => {
 test('logs accepts options after specs', () => {
   const result = run(['log', 'web', '--tail=10', '-f']);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--follow', '--tail', '10', 'web']);
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--timestamps', '--follow', '--tail', '10', 'web']);
 });
 
 test('requires explicit selection and rejects unmatched specs', () => {
@@ -101,6 +101,7 @@ test('finds a parent Compose file and its override', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'Matching services: service1, service2, service*, web\n');
   assert.deepEqual(result.calls[1], ['compose', '-f', result.composeFile, '-f', join(require('node:path').dirname(result.composeFile), 'compose.override.yml'), 'config', '--services']);
+  assert.deepEqual(result.calls[2].slice(0, 7), ['compose', '-f', result.composeFile, '-f', join(require('node:path').dirname(result.composeFile), 'compose.override.yml'), 'logs', '--timestamps']);
 });
 
 test('pins every file selected by COMPOSE_FILE', () => {
@@ -118,7 +119,7 @@ test('verbose prints each action command after the service list', () => {
     'Matching services: web',
     `$ docker compose -f ${file} build web`,
     `$ docker compose -f ${file} up -d --no-build --no-deps --force-recreate web`,
-    `$ docker compose -f ${file} logs --follow web`,
+    `$ docker compose -f ${file} logs --timestamps --follow web`,
     ''
   ].join('\n'));
 });
@@ -184,7 +185,7 @@ test('start is an alias for the build-first restart', () => {
   assert.deepEqual(started.calls.slice(2), [
     ['compose', '-f', started.composeFile, 'build', 'web'],
     ['compose', '-f', started.composeFile, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'web'],
-    ['compose', '-f', started.composeFile, 'logs', '--follow', 'web']
+    ['compose', '-f', started.composeFile, 'logs', '--timestamps', '--follow', 'web']
   ]);
 });
 
@@ -207,7 +208,7 @@ test('logs is an alias of log', () => {
   const result = run(['logs', 'web', '--follow', '--tail=5']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'Matching services: web\n');
-  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--follow', '--tail', '5', 'web']);
+  assert.deepEqual(result.calls[2], ['compose', '-f', result.composeFile, 'logs', '--timestamps', '--follow', '--tail', '5', 'web']);
 });
 
 test('exec passes the command and its flags to exactly one service', () => {

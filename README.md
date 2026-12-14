@@ -24,7 +24,7 @@ dco build -v 'web*'
 dco restart -i -a
 ```
 
-`restart` builds all selected services in one Compose build command. Only when that succeeds does it run `docker compose up -d --no-build --no-deps --force-recreate` for them. This starts stopped services and recreates running services. `start` is an alias for this same build-first behavior, and `-l` follows logs afterward. `build` only builds; `log` and `logs` are aliases, while `stop` and `ps` run their corresponding Compose commands. `down` runs `docker compose down` for the whole project without service names.
+`restart` builds all selected services in one Compose build command. Only when that succeeds does it run `docker compose up -d --no-build --no-deps --force-recreate` for them. This starts stopped services and recreates running services. `start` is an alias for this same build-first behavior, and `-l` follows logs afterward. `build` only builds; `log` and `logs` are aliases, while `stop` and `ps` run their corresponding Compose commands. Every logs command includes `--timestamps`. `down` runs `docker compose down` for the whole project without service names.
 
 For every command except `down`, use `-a` to select every active service or give one or more service specs. Selection is mandatory. `down` accepts no service selector. `*` matches zero or more characters, `?` matches one character, and `\*`, `\?`, and `\\` match those characters literally. Quote patterns so your shell passes them to `dco`. Each spec must match at least one service. Services run in the order reported by Compose, with duplicates removed.
 
