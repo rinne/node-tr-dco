@@ -14,6 +14,7 @@ const usage = `Usage:
   dco [-c <compose-file>] <command> ...
   dco restart|start [-l] [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
   dco build|stop|ps [-v] [-i] [-p <profile>...] (-a | <service-spec>...)
+  dco ls [-p <profile>...] (-a | <service-spec>...)
   dco log|logs [-v] [-i] [-p <profile>...] (-a | <service-spec>...) [-f | --follow] [-t <spec> | --tail=<spec>]
   dco exec [-v] [-i] [-p <profile>...] (-a | <service-spec>) <command> [args...]
   dco down [-v] [-i] [-p <profile>...]
@@ -32,7 +33,7 @@ function parseArgs(argv) {
   if (globalParser.value('h')) return { help: true };
   const [command, ...args] = globalParser.rest();
   if (command === undefined) return { help: true };
-  if (!['restart', 'start', 'build', 'log', 'logs', 'exec', 'stop', 'ps', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
+  if (!['restart', 'start', 'build', 'log', 'logs', 'exec', 'stop', 'ps', 'ls', 'down'].includes(command)) throw new Error(`Unknown command: ${command}`);
 
   const actionCommand = command === 'start' ? 'restart' : command === 'logs' ? 'log' : command;
 
@@ -247,6 +248,8 @@ async function main(argv) {
     throw new Error(`exec requires exactly one matching service; found ${services.length}: ${services.join(', ')}`);
   }
   console.log(`Matching services: ${services.join(', ')}`);
+
+  if (options.command === 'ls') return;
 
   if (options.command === 'exec') {
     await action([...globalArgs, 'exec', services[0], ...options.execArgs], options);

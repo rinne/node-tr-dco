@@ -278,3 +278,26 @@ test('config must be a single nonempty filename', () => {
     assert.deepEqual(result.calls, []);
   }
 });
+
+test('ls lists only fully matched service selections', () => {
+  const all = run(['ls', '-a']);
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(all.stdout, 'Matching services: service1, service2, service*, web\n');
+  assert.deepEqual(all.calls.map(call => call.find(arg => arg === 'config')), ['config', 'config']);
+
+  const selected = run(['ls', 'doo*', 'bar'], { services: 'doo1\ndoo2\nbar\nextra\n' });
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(selected.stdout, 'Matching services: doo1, doo2, bar\n');
+  assert.equal(selected.calls.length, 2);
+
+  const missing = run(['ls']);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.deepEqual(missing.calls, []);
+
+  const unmatched = run(['ls', 'web', 'nonexistent']);
+  assert.equal(unmatched.status, 1);
+  assert.equal(unmatched.stdout, '');
+  assert.match(unmatched.stderr, /No Compose service matches: nonexistent/);
+  assert.equal(unmatched.calls.length, 2);
+});

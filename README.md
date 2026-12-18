@@ -14,6 +14,8 @@ dco start web
 dco build -a
 dco stop 'web*'
 dco ps -a
+dco ls -a
+dco ls 'web*' worker
 dco down
 dco restart -p debug -a
 dco -c compose.prod.yaml restart -a
@@ -31,6 +33,8 @@ dco restart -i -a
 For every command except `down`, use `-a` to select every active service or give one or more service specs. Selection is mandatory. `down` accepts no service selector. `*` matches zero or more characters, `?` matches one character, and `\*`, `\?`, and `\\` match those characters literally. Quote patterns so your shell passes them to `dco`. Each spec must match at least one service. Services run in the order reported by Compose, with duplicates removed.
 
 `exec` takes one service spec followed by a command and its arguments: `dco exec web sh -c 'echo ready'`. It accepts a wildcard or `-a` only when that selection resolves to exactly one service; otherwise it exits without running `exec`. Put wrapper options such as `-p`, `-v`, and `-i` before the selector. Command arguments, including their flags, pass through unchanged. An optional `--` may separate the selector from the command.
+
+`ls` prints the matching service list without running a Compose action. It requires `-a` or service specs and prints nothing if any spec fails to match.
 
 Use `-p <name>` or `--profile=<name>` to enable a Compose profile; repeat it for multiple profiles. This wrapper's `-p` means profile, while Docker Compose's own `-p` means project name. Compose includes services without profiles alongside services in enabled profiles. `dco ps -a` selects all active services; Compose's `ps` still controls which container states it displays.
 
