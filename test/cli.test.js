@@ -9,7 +9,10 @@ const { join } = require('node:path');
 
 const cli = join(__dirname, '..', 'bin', 'dco.js');
 
-function run(args, { failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', nested = false, override = false, noDefault = false, environment = '', input } = {}) {
+function run(args, {
+  failBuild = false, services = 'service1\nservice2\nservice*\nweb\n', running = '',
+  nested = false, override = false, noDefault = false, environment = '', input
+} = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dco-test-')));
   const docker = join(dir, 'docker');
   const calls = join(dir, 'calls');
@@ -24,7 +27,9 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.DCO_TEST_CALLS, JSON.stringify(args) + '\\n');
 if (args.includes('--environment')) process.stdout.write(process.env.DCO_TEST_ENVIRONMENT);
-if (args.includes('--services')) process.stdout.write(process.env.DCO_TEST_SERVICES);
+if (args.includes('--services')) {
+  process.stdout.write(args.includes('ps') ? process.env.DCO_TEST_RUNNING : process.env.DCO_TEST_SERVICES);
+}
 if (args.includes('build') && process.env.DCO_TEST_FAIL_BUILD === '1') process.exit(7);
 `);
   chmodSync(docker, 0o755);
@@ -38,6 +43,7 @@ if (args.includes('build') && process.env.DCO_TEST_FAIL_BUILD === '1') process.e
         PATH: `${dir}:${process.env.PATH}`,
         DCO_TEST_CALLS: calls,
         DCO_TEST_SERVICES: services,
+        DCO_TEST_RUNNING: running,
         DCO_TEST_ENVIRONMENT: environment,
         DCO_TEST_FAIL_BUILD: failBuild ? '1' : '0'
       }
@@ -300,4 +306,112 @@ test('ls lists only fully matched service selections', () => {
   assert.equal(unmatched.stdout, '');
   assert.match(unmatched.stderr, /No Compose service matches: nonexistent/);
   assert.equal(unmatched.calls.length, 2);
+});
+
+test('quiet ls combines wildcards, inline exclusions and repeated -x in Compose order', () => {
+  const services = 'api\napi-debug\nworker\ndb\ncache\n';
+  const all = run(['ls', '-qa', '!db', '-x', '*-debug', '--exclude=cache'], { services });
+  assert.equal(all.status, 0, all.stderr);
+  assert.equal(all.stdout, 'api\nworker\n');
+  const subset = run(['ls', '--quiet', 'worker', 'api*', '!*-debug', 'api'], { services });
+  assert.equal(subset.status, 0, subset.stderr);
+  assert.equal(subset.stdout, all.stdout);
+});
+
+test('filters cannot accidentally target the entire project', () => {
+  for (const args of [['stop', '!web'], ['up', '-x', 'web'], ['pull', '-a', '!missing'],
+    ['bounce', 'web', '!web'], ['restart', '-ra']]) {
+    const result = run(args);
+    assert.equal(result.status, 1, args.join(' '));
+    assert.equal(result.stdout, '');
+    assert.ok(result.calls.every(call => call.includes('config') || call.includes('ps')));
+  }
+});
+
+test('running filter intersects live services with the selected config before matching one', () => {
+  const result = run(['-c', 'alternate.yaml', 'sh', '-p', 'debug', '--running', '-a', '!db'], {
+    services: 'web\ndb\nworker\n', running: 'db\nweb\nweb\norphan\n'
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const prefix = ['compose', '--profile', 'debug', '-f', result.alternateFile];
+  assert.deepEqual(result.calls, [
+    [...prefix, 'config', '--services'],
+    [...prefix, 'ps', '--services', '--status', 'running'],
+    [...prefix, 'exec', 'web', 'sh']
+  ]);
+  assert.equal(result.stdout, 'Matching services: web\n');
+});
+
+test('dry run previews every restart step without prompting or executing it', () => {
+  const result = run(['restart', '-na', '-ilN', '!service*']);
+  assert.equal(result.status, 0, result.stderr);
+  const prefix = '$ docker compose -f ' + result.composeFile;
+  assert.equal(result.stdout, [
+    'Matching services: web',
+    prefix + ' build --no-cache web',
+    prefix + ' up -d --no-build --no-deps --force-recreate web',
+    prefix + ' logs --timestamps --follow web', ''
+  ].join('\n'));
+  assert.equal(result.calls.length, 2);
+  const down = run(['--dry-run', '-c', 'alternate.yaml', 'down']);
+  assert.equal(down.status, 0, down.stderr);
+  assert.match(down.stdout, / down\n$/);
+  assert.deepEqual(down.calls, []);
+});
+
+test('up and bounce target selected containers without building', () => {
+  for (const [command, expected] of [
+    ['up', ['up', '-d', '--no-build', '--no-deps']],
+    ['bounce', ['restart', '--no-deps']],
+    ['pull', ['pull']], ['top', ['top']], ['build', ['build', '--no-cache']]
+  ]) {
+    const args = command === 'build' ? ['build', '-Na'] : [command, '-a'];
+    const result = run([...args, '!service*', '-q']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(result.calls.slice(2), [['compose', '-f', result.composeFile, ...expected, 'web']]);
+  }
+});
+
+test('tail follows 50 lines by default and log options apply to both commands', () => {
+  for (const [args, flags] of [
+    [['tail', 'web'], ['--follow', '--tail', '50']],
+    [['tail', '-t', '3', 'web', '--since=1h'], ['--follow', '--tail', '3', '--since', '1h']],
+    [['log', 'web', '-s', '10m'], ['--since', '10m']]
+  ]) {
+    const result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls[2].slice(3), ['logs', '--timestamps', ...flags, 'web']);
+  }
+});
+
+test('port and sh require exactly one service and port requires a valid port', () => {
+  const port = run(['port', 'w*', '80']);
+  assert.equal(port.status, 0, port.stderr);
+  assert.deepEqual(port.calls[2].slice(3), ['port', 'web', '80']);
+  for (const args of [['sh', '*'], ['port', '-a', '80'], ['port', 'web'], ['port', 'web', '65536']]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.ok(result.calls.every(call => call.includes('config')));
+  }
+});
+
+test('project queries use the selected Compose file without needing any services', () => {
+  for (const [command, flags] of [['config', []], ['profiles', ['--profiles']], ['check', ['--quiet']]]) {
+    const result = run(['-c', 'alternate.yaml', command], { services: '' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.calls, [['compose', '-f', result.alternateFile, 'config', ...flags]]);
+    assert.equal(result.stdout, '');
+    assert.equal(run([command, 'web']).status, 1);
+  }
+});
+
+test('version works outside a Compose project without Docker', () => {
+  for (const flag of ['-V', '--version']) {
+    const result = run([flag], { noDefault: true });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), require('../package.json').version);
+    assert.deepEqual(result.calls, []);
+  }
 });

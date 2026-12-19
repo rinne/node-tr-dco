@@ -1,47 +1,110 @@
 # dco
 
-A small Docker Compose wrapper for explicit service selection and build-first restarts. Requires Node.js 20+ and Docker Compose.
+A small Docker Compose wrapper for selecting services by name or wildcard. Requires Node.js 20+ and Docker Compose on your `PATH`.
 
-Install locally with `npm install` and run `./bin/dco.js`, or install the package globally with `npm install -g .` to use `dco` from your shell. The npm package is named `tr-dco`; its command is `dco`. The repository is [rinne/node-tr-dco](https://github.com/rinne/node-tr-dco).
+Install with `npm install -g tr-dco` or run once with `npx tr-dco ls -a`. From a checkout of [rinne/node-tr-dco](https://github.com/rinne/node-tr-dco), run `npm install` and then `./bin/dco.js --help`.
 
-```text
-dco restart -a
-dco restart service1 service2
-dco restart 'service*'
-dco restart 'service\*'
-dco restart -l web
-dco start web
-dco build -a
-dco stop 'web*'
-dco ps -a
-dco ls -a
-dco ls 'web*' worker
-dco down
-dco restart -p debug -a
-dco -c compose.prod.yaml restart -a
-dco logs web --config=compose.prod.yaml
-dco log web --follow --tail=100
-dco logs 'web*' -f
-dco exec web sh
-dco exec -p debug 'worker?' sh -c 'echo ready'
-dco build -v 'web*'
-dco restart -i -a
+## Everyday commands
+
+```sh
+dco ls -qa                        # One service per line
+dco ls -ra                        # Only running services
+dco restart -na '!db*'            # Preview a restart of everything except db*
+dco restart -l 'api*' worker      # Build, recreate, then follow logs
+dco up web                        # Start without building
+dco bounce web                    # Restart the existing container
+dco sh web                        # Open a shell
+dco tail 'api*'                   # Follow logs from the last 50 lines
+dco log web -s 10m                # Show the last ten minutes
+dco port -q web 80                # Print just the host mapping
 ```
 
-`restart` builds all selected services in one Compose build command. Only when that succeeds does it run `docker compose up -d --no-build --no-deps --force-recreate` for them. This starts stopped services and recreates running services. `start` is an alias for this same build-first behavior, and `-l` follows logs afterward. `build` only builds; `log` and `logs` are aliases, while `stop` and `ps` run their corresponding Compose commands. Every logs command includes `--timestamps`. `down` runs `docker compose down` for the whole project without service names.
+## Choosing services
 
-For every command except `down`, use `-a` to select every active service or give one or more service specs. Selection is mandatory. `down` accepts no service selector. `*` matches zero or more characters, `?` matches one character, and `\*`, `\?`, and `\\` match those characters literally. Quote patterns so your shell passes them to `dco`. Each spec must match at least one service. Services run in the order reported by Compose, with duplicates removed.
+Every service command requires `-a` (`--all`) or at least one service spec. Quote patterns so your shell passes them to `dco`. A `*` matches zero or more characters and a `?` matches one. Use `\*`, `\?`, `\!` and `\\` for literals.
 
-`exec` takes one service spec followed by a command and its arguments: `dco exec web sh -c 'echo ready'`. It accepts a wildcard or `-a` only when that selection resolves to exactly one service; otherwise it exits without running `exec`. Put wrapper options such as `-p`, `-v`, and `-i` before the selector. Command arguments, including their flags, pass through unchanged. An optional `--` may separate the selector from the command.
+Use `!pattern` or repeat `-x` (`--exclude`) to subtract services from the selection. These commands select the same services.
 
-`ls` prints the matching service list without running a Compose action. It requires `-a` or service specs and prints nothing if any spec fails to match.
+```sh
+dco stop -a '!postgres' '!redis*'
+dco stop -a -x postgres -x 'redis*'
+```
 
-Use `-p <name>` or `--profile=<name>` to enable a Compose profile; repeat it for multiple profiles. This wrapper's `-p` means profile, while Docker Compose's own `-p` means project name. Compose includes services without profiles alongside services in enabled profiles. `dco ps -a` selects all active services; Compose's `ps` still controls which container states it displays.
+Each spec, including each exclusion, must match a service in the active configuration. Exclusions apply after combining positive matches. Add `-r` (`--running`) to keep only services with running containers. If a spec fails or the final selection is empty, the command exits with an error before printing the list or running any action.
 
-Before acting, `dco` prints `Matching services: ...`. If a spec matches nothing, it exits without running the requested action.
+`dco` prints the matching services once, in Compose order, with duplicates removed. Use `-q` (`--quiet`) to hide this summary and keep Compose output. With `ls -q`, you get one name per line.
 
-Use `-v` or `--verbose` to print each Compose action command before it runs. Use `-i` or `--interactive` to show the command and confirm it before running. In a terminal, choose Yes or No with the arrow keys and press Enter; Yes is selected by default. You can also press `y` or `n` directly. Choosing No or pressing Ctrl-C aborts. Each step of `restart` asks separately, so a declined `up` leaves a completed build in place. With piped input, an empty line accepts the default Yes.
+## Service commands
 
-`dco` uses Compose's environment settings to discover the project file(s), including `COMPOSE_FILE`, and passes each one explicitly with `-f` to the subsequent Compose commands. With default discovery it searches the current directory and its parents for a Compose file, including an optional override file. The Docker executable must be on `PATH`.
+| Command | Behavior |
+| --- | --- |
+| `ls` | List matching service names from the configuration. |
+| `ps` | Show containers for the selected services. `-a` selects services. Compose still controls which container states appear. |
+| `top` | Show running processes. |
+| `pull` | Pull service images. |
+| `build` | Build images. Add `-N` (`--no-cache`) to skip the build cache. |
+| `restart`, `start` | Build all selected services first. On success, recreate and start them detached. A failed build leaves running containers alone. Supports `-N` and `-l` (`--logs`) to follow logs afterward. |
+| `up` | Start detached without building. Compose may recreate containers if their image or configuration changed. |
+| `bounce` | Restart existing containers in place without building or recreating them. |
+| `stop` | Stop the selected containers. |
+| `log`, `logs` | Show timestamped logs. Add `-f` (`--follow`) to follow them. |
+| `tail` | Follow timestamped logs, starting with the last 50 lines per container. |
+| `sh` | Open `sh` in one running service. |
+| `exec` | Run a command in one running service. |
+| `port` | Print the published address and port for one service's container port. |
 
-Use `-c <file>` or `--config=<file>` to select one Compose file explicitly instead. It takes precedence over default discovery and `COMPOSE_FILE`; no override file is added automatically. The path is relative to the current directory unless absolute. The option may appear before the `dco` command or among its options. For `exec`, place it before the service selector so `-c` in a container command such as `sh -c` passes through unchanged.
+`up`, `bounce` and the startup step of `restart` use `--no-deps` to keep the action scoped to the selection. All log output includes timestamps. On `log`, `logs` and `tail`, use `-t` (`--tail`) to set the line count and `-s` (`--since`) for a duration or timestamp.
+
+```sh
+dco build -Na
+dco pull 'api*'
+dco top -a
+dco logs web --follow --tail=100
+dco tail web -t 20 --since=1h
+```
+
+`exec`, `sh` and `port` require exactly one service after filtering. Wildcards and `-a` are fine if they resolve to one match. For `exec`, put wrapper options before the selector. An optional `--` separates the selector from the command. The rest of the command passes through unchanged.
+
+```sh
+dco exec -p debug 'worker?' sh -c 'echo ready'
+dco sh 'web*'
+dco port web 80
+```
+
+## Project commands
+
+These take no service selectors.
+
+| Command | Behavior |
+| --- | --- |
+| `dco config` | Print the resolved Compose configuration. |
+| `dco profiles` | List available profiles. |
+| `dco check` | Validate the configuration. A successful check is silent unless Compose issues warnings. |
+| `dco down` | Stop and remove the project's containers and networks. |
+
+## Preview and confirmation
+
+Use `-v` (`--verbose`) to print each action before it runs. Use `-n` (`--dry-run`) to print the planned commands and skip all actions and prompts. Discovery still reads the configuration and `-r` still queries container status.
+
+Use `-i` (`--interactive`) to confirm each action. Press Enter for Yes, use the arrow keys to select No, or press `y` or `n` directly. No or Ctrl-C aborts the remaining steps. With piped input, an empty line accepts Yes. A completed build stays in place if you decline the subsequent restart.
+
+```sh
+dco -n restart -l 'web*'
+dco build -v 'web*'
+dco restart -i -a
+dco -V                            # Print the installed version
+```
+
+## Compose files and profiles
+
+By default, `dco` uses Compose's environment settings, including `COMPOSE_FILE`, or searches the current directory and its parents for a Compose file and optional override. It passes each file explicitly with `-f`.
+
+Use `-c <file>` or `--config=<file>` to select one file. This takes precedence over default discovery and `COMPOSE_FILE`. No override is added automatically. Relative paths start in the current directory.
+
+Use `-p <name>` or `--profile=<name>` to enable a Compose profile. Repeat for multiple profiles. Compose includes services without profiles alongside those in enabled profiles. `dco -p` maps to Compose's `--profile` option.
+
+```sh
+dco -c compose.prod.yaml check
+dco -c compose.prod.yaml restart -p debug -a
+dco logs web --config=compose.prod.yaml
+```
